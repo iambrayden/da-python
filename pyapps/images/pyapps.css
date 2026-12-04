@@ -1,0 +1,59 @@
+.pyapps {
+  --pa-border: rgba(127, 127, 127, 0.25);
+  --pa-soft: rgba(127, 127, 127, 0.08);
+  --pa-accent: #2f6fde;
+  --pa-ok: #1f9d55;
+  --pa-busy: #c88a04;
+  --pa-bad: #d64545;
+  font-size: 14px;
+  line-height: 1.45;
+  max-width: 1200px;
+}
+.pyapps .pa-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.pyapps .pa-head h2 { margin: 0; font-size: 20px; }
+.pyapps h3 { margin: 0 0 10px; font-size: 16px; }
+.pyapps h4 { margin: 8px 0 0; font-size: 14px; }
+.pyapps .pa-card { border: 1px solid var(--pa-border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.pyapps .pa-danger { border-color: rgba(214, 69, 69, 0.45); }
+.pyapps .pa-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.pyapps .pa-row h3 { margin: 0; flex: 1 1 auto; }
+.pyapps .pa-muted { opacity: 0.7; font-size: 13px; }
+.pyapps .pa-table { width: 100%; border-collapse: collapse; }
+.pyapps .pa-table th, .pyapps .pa-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--pa-border); vertical-align: top; }
+.pyapps .pa-table th { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; opacity: 0.75; }
+.pyapps .pa-msg { max-width: 420px; word-break: break-word; }
+.pyapps .pa-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.pyapps .pa-inline { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+.pyapps .pa-btn { display: inline-block; border: 1px solid var(--pa-accent); background: var(--pa-accent); color: #fff; border-radius: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer; text-decoration: none; line-height: 1.4; }
+.pyapps .pa-btn:hover { filter: brightness(1.08); }
+.pyapps .pa-light { background: transparent; color: var(--pa-accent); }
+.pyapps .pa-red { background: var(--pa-bad); border-color: var(--pa-bad); color: #fff; }
+.pyapps .pa-badge { display: inline-block; border-radius: 10px; padding: 1px 9px; font-size: 12px; font-weight: 600; color: #fff; background: #8a8f98; }
+.pyapps .pa-ok { background: var(--pa-ok); }
+.pyapps .pa-busy { background: var(--pa-busy); }
+.pyapps .pa-bad { background: var(--pa-bad); }
+.pyapps .pa-bad-text { color: var(--pa-bad); }
+.pyapps .pa-alert { border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid; }
+.pyapps .pa-alert-ok { border-color: var(--pa-ok); background: rgba(31, 157, 85, 0.1); }
+.pyapps .pa-alert-bad { border-color: var(--pa-bad); background: rgba(214, 69, 69, 0.1); }
+.pyapps .pa-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px 16px; margin-top: 8px; }
+.pyapps .pa-form label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
+.pyapps .pa-form .pa-check { flex-direction: row; align-items: center; gap: 8px; font-weight: normal; }
+.pyapps .pa-wide { grid-column: 1 / -1; }
+.pyapps input, .pyapps select, .pyapps textarea { font: inherit; font-weight: normal; padding: 6px 8px; border: 1px solid var(--pa-border); border-radius: 6px; background: transparent; color: inherit; }
+.pyapps select option { color: #222; }
+.pyapps textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; width: 100%; box-sizing: border-box; }
+.pyapps .pa-small { width: 90px; }
+.pyapps .pa-dl { display: grid; grid-template-columns: 160px 1fr; gap: 6px 12px; margin: 0 0 12px; }
+.pyapps .pa-dl dt { font-weight: 600; opacity: 0.8; }
+.pyapps .pa-dl dd { margin: 0; word-break: break-word; }
+.pyapps .pa-log { background: #111418; color: #d7dde5; border-radius: 6px; padding: 12px; max-height: 420px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0; }
+.pyapps .pa-short { max-height: 160px; }
+.pyapps code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--pa-soft); padding: 1px 5px; border-radius: 4px; }
+.pyapps details { margin-top: 10px; }
+@media (max-width: 760px) {
+  .pyapps .pa-dl { grid-template-columns: 1fr; }
+  .pyapps .pa-table thead { display: none; }
+  .pyapps .pa-table td { display: block; border: 0; padding: 4px 0; }
+  .pyapps .pa-table tr { display: block; border-bottom: 1px solid var(--pa-border); padding: 8px 0; }
+}

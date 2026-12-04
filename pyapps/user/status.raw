@@ -1,0 +1,31 @@
+#!/usr/local/bin/php
+<?php
+
+declare(strict_types=1);
+
+namespace PyApps;
+
+require __DIR__ . '/../lib/common.php';
+
+try {
+    $req = new Request();
+} catch (\Throwable $e) {
+    raw_response('application/json', '{"error":"forbidden"}', 403);
+    exit(0);
+}
+
+$apps = State::read($req->user, 'apps.json')['apps'] ?? [];
+$jobs = State::read($req->user, 'jobs.json')['jobs'] ?? [];
+$view = [];
+foreach ($apps as $app) {
+    $view[] = [
+        'name' => $app['name'] ?? '',
+        'status' => $app['status'] ?? 'unknown',
+        'uptime' => isset($app['uptime']) ? uptime((int) $app['uptime']) : '-',
+    ];
+}
+raw_response('application/json', (string) json_encode([
+    'apps' => $view,
+    'jobs' => array_slice($jobs, 0, 10),
+    'time' => time(),
+], JSON_UNESCAPED_SLASHES));

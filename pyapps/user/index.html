@@ -1,0 +1,316 @@
+#!/usr/local/bin/php
+<?php
+
+declare(strict_types=1);
+
+namespace PyApps;
+
+require __DIR__ . '/../lib/common.php';
+require __DIR__ . '/../lib/ui.php';
+
+const BASE = '/CMD_PLUGINS/pyapps';
+const PAGE = BASE . '/index.html';
+
+function find_app(array $apps, string $name): ?array
+{
+    foreach ($apps as $app) {
+        if (($app['name'] ?? '') === $name) {
+            return $app;
+        }
+    }
+    return null;
+}
+
+function handle_post(Request $req, array $context, array $apps): string
+{
+    if (!Csrf::valid($req->user, $req->post)) {
+        throw new \RuntimeException('Your session token expired. Reload the page and try again.');
+    }
+    if (!empty($context['suspended'])) {
+        throw new \RuntimeException('This account is suspended.');
+    }
+    $rate = (int) ($context['rate_limit_per_minute'] ?? DEFAULT_RATE_LIMIT);
+    $action = $req->str($req->post, 'action', 32);
+    $limits = $context['limits'] ?? [];
+
+    if ($action === 'create') {
+        if (empty($context['enabled'])) {
+            throw new \RuntimeException('Python apps are not enabled for this account.');
+        }
+        $name = $req->str($req->post, 'name', 40);
+        $domain = strtolower($req->str($req->post, 'domain', 253));
+        $path = rtrim($req->str($req->post, 'path', 260), '/');
+        $python = $req->str($req->post, 'python', 8);
+        $type = $req->str($req->post, 'type', 8);
+        $entry = $req->str($req->post, 'entrypoint', 200);
+        $workers = (int) $req->str($req->post, 'workers', 4);
+        $versions = array_column($context['pythons'] ?? [], 'version');
+        if (!preg_match(RE_APP, $name)) {
+            throw new \InvalidArgumentException('App name must start with a letter and use 2-31 lowercase letters, digits or dashes.');
+        }
+        if (find_app($apps, $name) !== null) {
+            throw new \InvalidArgumentException('An app with that name already exists.');
+        }
+        if (count($apps) >= (int) ($limits['max_apps'] ?? 0)) {
+            throw new \InvalidArgumentException('You have reached your app limit.');
+        }
+        if (!preg_match(RE_DOMAIN, $domain) || !in_array($domain, $context['domains'] ?? [], true)) {
+            throw new \InvalidArgumentException('Choose one of your domains.');
+        }
+        if ($path !== '' && (!preg_match(RE_SUBPATH, $path) || stripos($path, '/.well-known') === 0)) {
+            throw new \InvalidArgumentException('Path must look like /app (letters, digits, - and _).');
+        }
+        if (!preg_match(RE_PYTHON, $python) || !in_array($python, $versions, true)) {
+            throw new \InvalidArgumentException('Choose an offered Python version.');
+        }
+        if (!in_array($type, ['wsgi', 'asgi'], true)) {
+            throw new \InvalidArgumentException('Choose WSGI or ASGI.');
+        }
+        if (!preg_match(RE_ENTRYPOINT, $entry) || strpos($entry, '..') !== false || strpos($entry, '.:') !== false) {
+            throw new \InvalidArgumentException('Entrypoint must look like module:callable, for example app:app.');
+        }
+        if ($workers < 1 || $workers > (int) ($limits['max_workers'] ?? 1)) {
+            throw new \InvalidArgumentException('Worker count is outside your limit.');
+        }
+        Spool::submit($req->user, 'create', [
+            'name' => $name, 'domain' => $domain, 'path' => $path, 'python' => $python,
+            'type' => $type, 'entrypoint' => $entry, 'workers' => $workers,
+        ], $rate);
+        return 'Creating ' . $name . '. This takes a minute while the environment is built.';
+    }
+
+    if ($action === 'refresh') {
+        Spool::submit($req->user, 'refresh', [], $rate);
+        return 'Refreshing status.';
+    }
+
+    $name = $req->str($req->post, 'app', 40);
+    if (!preg_match(RE_APP, $name) || find_app($apps, $name) === null) {
+        throw new \InvalidArgumentException('Unknown app.');
+    }
+
+    switch ($action) {
+        case 'start':
+        case 'stop':
+        case 'restart':
+        case 'enable':
+        case 'disable':
+        case 'requirements':
+            Spool::submit($req->user, $action, ['app' => $name], $rate);
+            $labels = [
+                'start' => 'Starting', 'stop' => 'Stopping', 'restart' => 'Restarting',
+                'enable' => 'Enabling start on boot for', 'disable' => 'Disabling start on boot for',
+                'requirements' => 'Installing requirements for',
+            ];
+            return $labels[$action] . ' ' . $name . '.';
+        case 'env':
+            $vars = parse_env_text((string) ($req->post['env'] ?? ''));
+            $restart = ($req->post['restart'] ?? '') === '1';
+            Spool::submit($req->user, 'env', ['app' => $name, 'vars' => $vars, 'restart' => $restart], $rate);
+            return 'Saving environment variables for ' . $name . '.';
+        case 'logs':
+            $max = (int) ($context['journal_max_lines'] ?? 1000);
+            $lines = max(10, min($max, (int) $req->str($req->post, 'lines', 6)));
+            Spool::submit($req->user, 'logs', ['app' => $name, 'lines' => $lines], $rate);
+            return 'Fetching the last ' . $lines . ' log lines.';
+        case 'delete':
+            if ($req->str($req->post, 'confirm', 40) !== $name) {
+                throw new \InvalidArgumentException('Type the app name to confirm deletion.');
+            }
+            $keep = ($req->post['keep_files'] ?? '') === '1';
+            Spool::submit($req->user, 'delete', ['app' => $name, 'keep_files' => $keep], $rate);
+            return 'Deleting ' . $name . ($keep ? ' and keeping its files.' : ' and its files.');
+    }
+    throw new \InvalidArgumentException('Unknown action.');
+}
+
+function render_list(string $csrf, array $context, array $apps): void
+{
+    $limits = $context['limits'] ?? [];
+    echo '<div class="pa-card"><div class="pa-row"><h3>Your apps</h3>';
+    echo '<span class="pa-muted">' . count($apps) . ' of ' . (int) ($limits['max_apps'] ?? 0) . ' used</span>';
+    echo action_button(PAGE, $csrf, 'refresh', [], 'Refresh status', 'pa-light');
+    echo '</div>';
+    if ($apps === []) {
+        echo '<p class="pa-muted">You have no Python apps yet.</p>';
+    } else {
+        echo '<table class="pa-table" id="pa-apps"><thead><tr><th>Name</th><th>Status</th><th>URL</th><th>Python</th><th>Port</th><th>Uptime</th><th>Boot</th><th></th></tr></thead><tbody>';
+        foreach ($apps as $app) {
+            $name = (string) $app['name'];
+            echo '<tr data-app="' . h($name) . '">';
+            echo '<td><a href="' . h(PAGE . '?app=' . rawurlencode($name)) . '"><strong>' . h($name) . '</strong></a><div class="pa-muted">' . h(strtoupper((string) $app['type'])) . ' ' . h($app['entrypoint']) . '</div></td>';
+            echo '<td class="pa-status">' . badge((string) $app['status']) . '</td>';
+            echo '<td><a href="' . h($app['url']) . '" target="_blank" rel="noopener">' . h($app['domain'] . ($app['path'] ?: '') . '/') . '</a></td>';
+            echo '<td>' . h($app['python']) . '</td>';
+            echo '<td>' . h($app['port']) . '</td>';
+            echo '<td class="pa-uptime">' . h(uptime(isset($app['uptime']) ? (int) $app['uptime'] : null)) . '</td>';
+            echo '<td>' . (!empty($app['enabled']) ? 'on' : 'off') . '</td>';
+            echo '<td class="pa-actions">';
+            if (($app['phase'] ?? 'ready') === 'ready') {
+                if (in_array($app['status'], ['running', 'starting'], true)) {
+                    echo action_button(PAGE, $csrf, 'restart', ['app' => $name], 'Restart');
+                    echo action_button(PAGE, $csrf, 'stop', ['app' => $name], 'Stop', 'pa-light');
+                } else {
+                    echo action_button(PAGE, $csrf, 'start', ['app' => $name], 'Start');
+                }
+            }
+            echo '<a class="pa-btn pa-light" href="' . h(PAGE . '?app=' . rawurlencode($name)) . '">Manage</a>';
+            echo '</td></tr>';
+        }
+        echo '</tbody></table>';
+    }
+    echo '</div>';
+
+    if (empty($context['enabled'])) {
+        echo '<div class="pa-card"><p class="pa-muted">Python apps are not included in your hosting package. Contact your provider to enable them.</p></div>';
+        return;
+    }
+    if (count($apps) >= (int) ($limits['max_apps'] ?? 0)) {
+        return;
+    }
+    $pythons = $context['pythons'] ?? [];
+    $domains = $context['domains'] ?? [];
+    echo '<div class="pa-card"><h3>Create an app</h3>';
+    if ($pythons === [] || $domains === []) {
+        echo '<p class="pa-muted">' . ($pythons === [] ? 'No Python version is offered yet. Ask your administrator.' : 'Your account has no domains.') . '</p></div>';
+        return;
+    }
+    echo '<form method="post" action="' . h(PAGE) . '" class="pa-form">' . hidden($csrf, 'create');
+    echo '<label>Name<input name="name" required pattern="[a-z][a-z0-9-]{1,30}" maxlength="31" placeholder="myapp"></label>';
+    echo '<label>Domain<select name="domain" required>';
+    foreach ($domains as $domain) {
+        echo '<option value="' . h($domain) . '">' . h($domain) . '</option>';
+    }
+    echo '</select></label>';
+    echo '<label>Path <span class="pa-muted">optional, leave empty for the whole domain</span><input name="path" maxlength="255" placeholder="/app"></label>';
+    echo '<label>Python<select name="python" required>';
+    foreach (array_reverse($pythons) as $python) {
+        echo '<option value="' . h($python['version']) . '">Python ' . h($python['full']) . '</option>';
+    }
+    echo '</select></label>';
+    echo '<label>Type<select name="type"><option value="wsgi">WSGI (Flask, Django)</option><option value="asgi">ASGI (FastAPI, Starlette)</option></select></label>';
+    echo '<label>Entrypoint<input name="entrypoint" required maxlength="200" value="app:app"></label>';
+    $maxWorkers = max(1, (int) ($limits['max_workers'] ?? 1));
+    echo '<label>Workers<input type="number" name="workers" min="1" max="' . $maxWorkers . '" value="' . min(2, $maxWorkers) . '"></label>';
+    echo '<p class="pa-muted pa-wide">Files live in ~/pyapps/&lt;name&gt;. If the entrypoint module does not exist yet, a starter file is created for you.</p>';
+    echo '<div class="pa-wide"><button type="submit" class="pa-btn">Create app</button></div>';
+    echo '</form></div>';
+}
+
+function render_detail(Request $req, string $csrf, array $context, array $app): void
+{
+    $name = (string) $app['name'];
+    $ready = ($app['phase'] ?? 'ready') === 'ready';
+    echo '<div class="pa-card"><div class="pa-row"><h3>' . h($name) . '</h3><span class="pa-status" data-app="' . h($name) . '">' . badge((string) $app['status']) . '</span></div>';
+    echo '<dl class="pa-dl">';
+    echo '<dt>URL</dt><dd><a href="' . h($app['url']) . '" target="_blank" rel="noopener">' . h($app['url']) . '</a></dd>';
+    echo '<dt>App root</dt><dd><code>~/pyapps/' . h($name) . '</code></dd>';
+    echo '<dt>Python</dt><dd>' . h($app['python']) . ' (' . h(strtoupper((string) $app['type'])) . ')</dd>';
+    echo '<dt>Entrypoint</dt><dd><code>' . h($app['entrypoint']) . '</code></dd>';
+    echo '<dt>Workers</dt><dd>' . h($app['workers']) . '</dd>';
+    echo '<dt>Port</dt><dd>127.0.0.1:' . h($app['port']) . '</dd>';
+    echo '<dt>Uptime</dt><dd class="pa-uptime">' . h(uptime(isset($app['uptime']) ? (int) $app['uptime'] : null)) . '</dd>';
+    echo '<dt>Start on boot</dt><dd>' . (!empty($app['enabled']) ? 'yes' : 'no') . '</dd>';
+    if (!empty($app['error'])) {
+        echo '<dt>Last error</dt><dd class="pa-bad-text">' . h($app['error']) . '</dd>';
+    }
+    echo '</dl>';
+    if ($ready) {
+        echo '<div class="pa-actions">';
+        echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'start', ['app' => $name], 'Start');
+        echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'restart', ['app' => $name], 'Restart');
+        echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'stop', ['app' => $name], 'Stop', 'pa-light');
+        if (!empty($app['enabled'])) {
+            echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'disable', ['app' => $name], 'Disable start on boot', 'pa-light');
+        } else {
+            echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'enable', ['app' => $name], 'Enable start on boot', 'pa-light');
+        }
+        echo action_button(PAGE . '?app=' . rawurlencode($name), $csrf, 'requirements', ['app' => $name], 'Install requirements.txt', 'pa-light');
+        echo '</div>';
+    }
+    echo '</div>';
+
+    $self = PAGE . '?app=' . rawurlencode($name);
+    $install = State::readLog($req->user, $name, 'install', -1, 65536);
+    echo '<div class="pa-card"><div class="pa-row"><h3>Install log</h3><a class="pa-btn pa-light" href="' . h(BASE . '/log.raw?app=' . rawurlencode($name) . '&kind=install&format=text') . '" target="_blank" rel="noopener">Open raw</a></div>';
+    echo '<pre class="pa-log" data-log="install" data-app="' . h($name) . '" data-offset="' . (int) $install['offset'] . '">' . h($install['data'] !== '' ? $install['data'] : 'Nothing installed yet.') . '</pre></div>';
+
+    $journal = State::readLog($req->user, $name, 'journal', -1, 262144);
+    $max = (int) ($context['journal_max_lines'] ?? 1000);
+    echo '<div class="pa-card"><div class="pa-row"><h3>App log</h3>';
+    echo '<form method="post" action="' . h($self) . '" class="pa-inline">' . hidden($csrf, 'logs', ['app' => $name]);
+    echo '<input type="number" name="lines" min="10" max="' . $max . '" value="' . min(200, $max) . '" class="pa-small"> lines ';
+    echo '<button type="submit" class="pa-btn pa-light">Refresh</button></form></div>';
+    echo '<pre class="pa-log" data-log="journal" data-app="' . h($name) . '">' . h($journal['data'] !== '' ? $journal['data'] : 'Press Refresh to load the latest log lines.') . '</pre></div>';
+
+    $envFile = STATE_DIR . '/' . $req->user . '/env/' . $name . '.json';
+    $env = is_file($envFile) ? json_decode((string) file_get_contents($envFile), true) : null;
+    $text = '';
+    foreach ((is_array($env) ? ($env['vars'] ?? []) : []) as $pair) {
+        $text .= $pair['key'] . '=' . $pair['value'] . "\n";
+    }
+    echo '<div class="pa-card"><h3>Environment variables</h3>';
+    echo '<form method="post" action="' . h($self) . '" class="pa-form">' . hidden($csrf, 'env', ['app' => $name]);
+    echo '<label class="pa-wide">One NAME=value per line<textarea name="env" rows="8" spellcheck="false">' . h($text) . '</textarea></label>';
+    echo '<label class="pa-check"><input type="checkbox" name="restart" value="1" checked> Restart the app after saving</label>';
+    echo '<div class="pa-wide"><button type="submit" class="pa-btn">Save variables</button></div></form></div>';
+
+    echo '<div class="pa-card pa-danger"><h3>Delete app</h3>';
+    echo '<form method="post" action="' . h(PAGE) . '" class="pa-form">' . hidden($csrf, 'delete', ['app' => $name]);
+    echo '<label>Type <strong>' . h($name) . '</strong> to confirm<input name="confirm" autocomplete="off" required></label>';
+    echo '<label class="pa-check"><input type="checkbox" name="keep_files" value="1" checked> Keep the files in ~/pyapps/' . h($name) . '</label>';
+    echo '<div class="pa-wide"><button type="submit" class="pa-btn pa-red">Delete</button></div></form></div>';
+}
+
+$notice = null;
+$error = null;
+try {
+    $req = new Request();
+} catch (\Throwable $e) {
+    echo '<p>' . h($e->getMessage()) . '</p>';
+    exit(0);
+}
+
+$context = State::read($req->user, 'context.json');
+if ($context === null) {
+    echo '<link rel="stylesheet" href="' . BASE . '/images/pyapps.css"><div class="pyapps"><div class="pa-card">';
+    echo '<p>Python apps are not available for this account yet. If your package includes them, try again in a minute.</p></div></div>';
+    exit(0);
+}
+$apps = State::read($req->user, 'apps.json')['apps'] ?? [];
+
+try {
+    $csrf = Csrf::token($req->user);
+} catch (\Throwable $e) {
+    echo '<p>' . h($e->getMessage()) . '</p>';
+    exit(0);
+}
+
+if ($req->isPost) {
+    try {
+        $notice = handle_post($req, $context, $apps);
+    } catch (\Throwable $e) {
+        $error = $e->getMessage();
+    }
+}
+
+$jobs = State::read($req->user, 'jobs.json')['jobs'] ?? [];
+$selected = $req->str($req->get, 'app', 40);
+$detail = $selected !== '' && preg_match(RE_APP, $selected) ? find_app($apps, $selected) : null;
+$poll = $notice !== null || has_active_jobs($jobs);
+
+open_page(BASE, $csrf, 'Python Apps', $poll);
+notices($notice, $error);
+if (!empty($context['suspended'])) {
+    echo '<div class="pa-alert pa-alert-bad">This account is suspended. Apps are stopped until it is reactivated.</div>';
+}
+if ($detail !== null) {
+    render_detail($req, $csrf, $context, $detail);
+} else {
+    if ($selected !== '') {
+        echo '<div class="pa-alert pa-alert-bad">That app does not exist.</div>';
+    }
+    render_list($csrf, $context, $apps);
+}
+jobs_table($jobs);
+close_page(BASE);

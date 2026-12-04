@@ -1,0 +1,255 @@
+#!/usr/local/bin/php
+<?php
+
+declare(strict_types=1);
+
+namespace PyApps;
+
+require __DIR__ . '/../lib/common.php';
+require __DIR__ . '/../lib/ui.php';
+
+const BASE = '/CMD_PLUGINS_ADMIN/pyapps';
+const PAGE = BASE . '/index.html';
+const INSTALLABLE = ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14'];
+
+function int_field(Request $req, string $key, int $low, int $high, string $label): int
+{
+    $raw = $req->str($req->post, $key, 10);
+    if (!preg_match('/^[0-9]{1,6}$/', $raw) || (int) $raw < $low || (int) $raw > $high) {
+        throw new \InvalidArgumentException(sprintf('%s must be between %d and %d.', $label, $low, $high));
+    }
+    return (int) $raw;
+}
+
+function handle_post(Request $req, array $data): string
+{
+    if (!Csrf::valid($req->user, $req->post)) {
+        throw new \RuntimeException('Your session token expired. Reload the page and try again.');
+    }
+    $rate = (int) ($data['settings']['rate_limit_per_minute'] ?? DEFAULT_RATE_LIMIT);
+    $rate = max($rate, 60);
+    $action = $req->str($req->post, 'action', 32);
+
+    switch ($action) {
+        case 'settings':
+            $min = int_field($req, 'port_min', 1025, 65000, 'Port range start');
+            $max = int_field($req, 'port_max', 1035, 65535, 'Port range end');
+            if ($max - $min < 10) {
+                throw new \InvalidArgumentException('The port range must contain at least 10 ports.');
+            }
+            $memory = $req->str($req->post, 'memory_max', 16);
+            $cpu = $req->str($req->post, 'cpu_quota', 8);
+            if (!preg_match(RE_MEMORY, $memory)) {
+                throw new \InvalidArgumentException('Memory limit must look like 512M, 2G or infinity.');
+            }
+            if (!preg_match(RE_CPU, $cpu)) {
+                throw new \InvalidArgumentException('CPU quota must look like 100%.');
+            }
+            Spool::submit($req->user, 'admin_settings', [
+                'port_min' => $min,
+                'port_max' => $max,
+                'rate_limit_per_minute' => int_field($req, 'rate_limit_per_minute', 1, 600, 'Rate limit'),
+                'journal_max_lines' => int_field($req, 'journal_max_lines', 50, 10000, 'Journal lines'),
+                'defaults' => [
+                    'enabled' => ($req->post['enabled'] ?? '') === '1',
+                    'max_apps' => int_field($req, 'max_apps', 0, 100, 'Max apps'),
+                    'max_workers' => int_field($req, 'max_workers', 1, 64, 'Max workers'),
+                    'memory_max' => $memory,
+                    'cpu_quota' => $cpu,
+                    'tasks_max' => int_field($req, 'tasks_max', 16, 65535, 'Tasks max'),
+                ],
+            ], $rate);
+            return 'Saving settings.';
+        case 'python_install':
+        case 'python_remove':
+        case 'python_allow':
+            $version = $req->str($req->post, 'version', 8);
+            if (!preg_match(RE_PYTHON, $version)) {
+                throw new \InvalidArgumentException('Choose a Python version such as 3.12.');
+            }
+            $params = ['version' => $version];
+            if ($action !== 'python_remove') {
+                $params['allow'] = ($req->post['allow'] ?? '') === '1';
+            }
+            Spool::submit($req->user, $action, $params, $rate);
+            $labels = ['python_install' => 'Installing', 'python_remove' => 'Removing', 'python_allow' => 'Updating'];
+            return $labels[$action] . ' Python ' . $version . '.';
+        case 'admin_app':
+            $user = $req->str($req->post, 'user', 32);
+            $app = $req->str($req->post, 'app', 40);
+            $op = $req->str($req->post, 'op', 10);
+            if (!preg_match(RE_USER, $user) || !preg_match(RE_APP, $app) || !in_array($op, ['start', 'stop', 'restart'], true)) {
+                throw new \InvalidArgumentException('Invalid app selection.');
+            }
+            Spool::submit($req->user, 'admin_app', ['user' => $user, 'app' => $app, 'op' => $op], $rate);
+            return ucfirst($op) . ' requested for ' . $user . '/' . $app . '.';
+        case 'resync':
+        case 'confirm_uninstall':
+        case 'admin_refresh':
+            Spool::submit($req->user, $action, [], $rate);
+            $labels = [
+                'resync' => 'Rewriting all unit and proxy configuration.',
+                'confirm_uninstall' => 'Allowing plugin removal for the next 60 minutes.',
+                'admin_refresh' => 'Refreshing status.',
+            ];
+            return $labels[$action];
+    }
+    throw new \InvalidArgumentException('Unknown action.');
+}
+
+function render_health(array $data, string $csrf): void
+{
+    $health = $data['health'] ?? [];
+    $beat = $health['heartbeat'] ?? [];
+    $age = State::heartbeatAge();
+    $ok = $age !== null && $age < 30;
+    echo '<div class="pa-card"><div class="pa-row"><h3>Helper health</h3>' . badge($ok ? 'running' : 'failed');
+    echo action_button(PAGE, $csrf, 'admin_refresh', [], 'Refresh', 'pa-light') . '</div>';
+    echo '<dl class="pa-dl">';
+    echo '<dt>pyappsd heartbeat</dt><dd>' . ($age === null ? 'never' : h($age . 's ago')) . ($ok ? '' : ' <span class="pa-bad-text">check <code>systemctl status pyappsd</code></span>') . '</dd>';
+    echo '<dt>Jobs processed</dt><dd>' . (int) ($beat['jobs_done'] ?? 0) . ' done, ' . (int) ($beat['jobs_failed'] ?? 0) . ' failed since start</dd>';
+    echo '<dt>uv</dt><dd>' . h($health['uv'] ?? '') . '</dd>';
+    echo '<dt>Web server</dt><dd>' . h($health['webserver'] ?? '') . '</dd>';
+    echo '<dt>Operating system</dt><dd>' . h($health['distro'] ?? '') . '</dd>';
+    echo '<dt>Ports</dt><dd>' . (int) ($health['ports_used'] ?? 0) . ' of ' . (int) ($health['ports_total'] ?? 0) . ' in use</dd>';
+    if (!empty($beat['last_error'])) {
+        echo '<dt>Last error</dt><dd><pre class="pa-log pa-short">' . h($beat['last_error']) . '</pre></dd>';
+    }
+    echo '</dl></div>';
+}
+
+function render_settings(array $settings, string $csrf): void
+{
+    $d = $settings['defaults'] ?? [];
+    echo '<div class="pa-card"><h3>Global settings</h3>';
+    echo '<form method="post" action="' . h(PAGE) . '" class="pa-form">' . hidden($csrf, 'settings');
+    echo '<label>Port range start<input type="number" name="port_min" value="' . (int) ($settings['port_min'] ?? 20000) . '"></label>';
+    echo '<label>Port range end<input type="number" name="port_max" value="' . (int) ($settings['port_max'] ?? 29999) . '"></label>';
+    echo '<label>Requests per user per minute<input type="number" name="rate_limit_per_minute" value="' . (int) ($settings['rate_limit_per_minute'] ?? 20) . '"></label>';
+    echo '<label>Maximum log lines<input type="number" name="journal_max_lines" value="' . (int) ($settings['journal_max_lines'] ?? 1000) . '"></label>';
+    echo '<h4 class="pa-wide">Defaults for packages without pyapps settings</h4>';
+    echo '<label class="pa-check"><input type="checkbox" name="enabled" value="1"' . (!empty($d['enabled']) ? ' checked' : '') . '> Enable Python apps by default</label>';
+    echo '<label>Max apps<input type="number" name="max_apps" value="' . (int) ($d['max_apps'] ?? 3) . '"></label>';
+    echo '<label>Max workers per app<input type="number" name="max_workers" value="' . (int) ($d['max_workers'] ?? 4) . '"></label>';
+    echo '<label>MemoryMax per app<input name="memory_max" value="' . h($d['memory_max'] ?? '512M') . '"></label>';
+    echo '<label>CPUQuota per app<input name="cpu_quota" value="' . h($d['cpu_quota'] ?? '100%') . '"></label>';
+    echo '<label>TasksMax per app<input type="number" name="tasks_max" value="' . (int) ($d['tasks_max'] ?? 256) . '"></label>';
+    echo '<div class="pa-wide"><button type="submit" class="pa-btn">Save settings</button></div></form>';
+    echo '<p class="pa-muted">Per-package values come from the custom package items <code>pyapps</code>, <code>pyapps_max_apps</code>, <code>pyapps_max_workers</code>, <code>pyapps_memory_max</code> and <code>pyapps_cpu_quota</code>. Empty values fall back to these defaults.</p>';
+    echo '</div>';
+}
+
+function render_pythons(Request $req, array $data, string $csrf): void
+{
+    $pythons = $data['pythons'] ?? [];
+    $installed = array_column($pythons, 'version');
+    echo '<div class="pa-card"><h3>Python versions</h3>';
+    if ($pythons === []) {
+        echo '<p class="pa-muted">No Python versions are installed yet.</p>';
+    } else {
+        echo '<table class="pa-table"><thead><tr><th>Version</th><th>Offered to users</th><th>Apps</th><th></th></tr></thead><tbody>';
+        foreach ($pythons as $python) {
+            $v = (string) $python['version'];
+            echo '<tr><td>' . h($python['full']) . '</td><td>' . (!empty($python['allowed']) ? 'yes' : 'no') . '</td><td>' . (int) $python['apps'] . '</td><td class="pa-actions">';
+            echo action_button(PAGE, $csrf, 'python_allow', ['version' => $v, 'allow' => empty($python['allowed']) ? '1' : '0'], empty($python['allowed']) ? 'Offer' : 'Hide', 'pa-light');
+            if ((int) $python['apps'] === 0) {
+                echo action_button(PAGE, $csrf, 'python_remove', ['version' => $v], 'Remove', 'pa-red');
+            }
+            echo '</td></tr>';
+        }
+        echo '</tbody></table>';
+    }
+    $choices = array_values(array_diff(INSTALLABLE, $installed));
+    if ($choices !== []) {
+        echo '<form method="post" action="' . h(PAGE) . '" class="pa-form">' . hidden($csrf, 'python_install');
+        echo '<label>Install version<select name="version">';
+        foreach ($choices as $choice) {
+            echo '<option value="' . h($choice) . '"' . ($choice === '3.12' ? ' selected' : '') . '>Python ' . h($choice) . '</option>';
+        }
+        echo '</select></label>';
+        echo '<label class="pa-check"><input type="checkbox" name="allow" value="1" checked> Offer to users after install</label>';
+        echo '<div class="pa-wide"><button type="submit" class="pa-btn">Install with uv</button></div></form>';
+    }
+    foreach (INSTALLABLE as $version) {
+        $log = State::readLog($req->user, 'python-' . $version, 'install', -1, 16384);
+        if ($log['data'] !== '') {
+            echo '<details><summary>Install log for Python ' . h($version) . '</summary><pre class="pa-log" data-log="install" data-app="python-' . h($version) . '" data-offset="' . (int) $log['offset'] . '">' . h($log['data']) . '</pre></details>';
+        }
+    }
+    echo '</div>';
+}
+
+function render_apps(array $apps, string $csrf): void
+{
+    echo '<div class="pa-card"><h3>All apps on this server</h3>';
+    if ($apps === []) {
+        echo '<p class="pa-muted">No apps have been created.</p></div>';
+        return;
+    }
+    echo '<table class="pa-table" id="pa-apps"><thead><tr><th>User</th><th>App</th><th>Status</th><th>URL</th><th>Python</th><th>Port</th><th>Uptime</th><th></th></tr></thead><tbody>';
+    foreach ($apps as $app) {
+        $user = (string) ($app['user'] ?? '');
+        $name = (string) ($app['name'] ?? '');
+        echo '<tr data-app="' . h($user . '/' . $name) . '">';
+        echo '<td>' . h($user) . '</td><td>' . h($name) . '<div class="pa-muted">' . h(strtoupper((string) $app['type'])) . ' ' . h($app['entrypoint']) . '</div></td>';
+        echo '<td class="pa-status">' . badge((string) $app['status']) . '</td>';
+        echo '<td><a href="' . h($app['url']) . '" target="_blank" rel="noopener">' . h($app['domain'] . ($app['path'] ?: '') . '/') . '</a></td>';
+        echo '<td>' . h($app['python']) . '</td><td>' . h($app['port']) . '</td>';
+        echo '<td class="pa-uptime">' . h(uptime(isset($app['uptime']) ? (int) $app['uptime'] : null)) . '</td><td class="pa-actions">';
+        if (($app['phase'] ?? 'ready') === 'ready') {
+            $extra = ['user' => $user, 'app' => $name];
+            if (in_array($app['status'], ['running', 'starting'], true)) {
+                echo action_button(PAGE, $csrf, 'admin_app', $extra + ['op' => 'restart'], 'Restart');
+                echo action_button(PAGE, $csrf, 'admin_app', $extra + ['op' => 'stop'], 'Stop', 'pa-light');
+            } else {
+                echo action_button(PAGE, $csrf, 'admin_app', $extra + ['op' => 'start'], 'Start');
+            }
+        }
+        echo '</td></tr>';
+    }
+    echo '</tbody></table></div>';
+}
+
+function render_maintenance(string $csrf): void
+{
+    echo '<div class="pa-card"><h3>Maintenance</h3><div class="pa-actions">';
+    echo action_button(PAGE, $csrf, 'resync', [], 'Rewrite all units and proxy configs', 'pa-light');
+    echo action_button(PAGE, $csrf, 'confirm_uninstall', [], 'Allow plugin removal for 60 minutes', 'pa-red');
+    echo '</div><p class="pa-muted">Run a rewrite after changing the CustomBuild web server. Removing the plugin stops and deletes every app unit and proxy config, so it is refused until removal has been allowed here.</p></div>';
+}
+
+$notice = null;
+$error = null;
+try {
+    $req = new Request();
+    $csrf = Csrf::token($req->user);
+} catch (\Throwable $e) {
+    echo '<p>' . h($e->getMessage()) . '</p>';
+    exit(0);
+}
+
+$data = State::read($req->user, 'admin.json');
+if ($data === null) {
+    echo '<link rel="stylesheet" href="' . BASE . '/images/pyapps.css"><div class="pyapps"><div class="pa-card">';
+    echo '<p>The pyappsd helper has not published its status yet. Check <code>systemctl status pyappsd</code> and reload this page.</p></div></div>';
+    exit(0);
+}
+
+if ($req->isPost) {
+    try {
+        $notice = handle_post($req, $data);
+    } catch (\Throwable $e) {
+        $error = $e->getMessage();
+    }
+}
+
+$jobs = State::read($req->user, 'jobs.json')['jobs'] ?? [];
+open_page(BASE, $csrf, 'Python Apps Administration', $notice !== null || has_active_jobs($jobs));
+notices($notice, $error);
+render_health($data, $csrf);
+render_apps($data['apps'] ?? [], $csrf);
+render_pythons($req, $data, $csrf);
+render_settings($data['settings'] ?? [], $csrf);
+render_maintenance($csrf);
+jobs_table($jobs);
+close_page(BASE);

@@ -1,0 +1,28 @@
+#!/usr/local/bin/php
+<?php
+
+declare(strict_types=1);
+
+namespace PyApps;
+
+require __DIR__ . '/../lib/common.php';
+
+try {
+    $req = new Request();
+} catch (\Throwable $e) {
+    raw_response('text/plain; charset=utf-8', "forbidden\n", 403);
+    exit(0);
+}
+
+$name = $req->str($req->get, 'app', 40);
+if (!preg_match('/^python-3\.(?:9|1[0-9])$/', $name) || $req->str($req->get, 'kind', 16) !== 'install') {
+    raw_response('text/plain; charset=utf-8', "bad request\n", 400);
+    exit(0);
+}
+$offset = isset($req->get['offset']) && is_string($req->get['offset']) && ctype_digit($req->get['offset']) ? (int) $req->get['offset'] : -1;
+$log = State::readLog($req->user, $name, 'install', $offset);
+if (($req->get['format'] ?? '') === 'text') {
+    raw_response('text/plain; charset=utf-8', $log['data']);
+    exit(0);
+}
+raw_response('application/json', (string) json_encode($log, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
