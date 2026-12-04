@@ -123,9 +123,13 @@ def _cpu_value(raw):
 def limits(acct, settings):
     conf = acct.conf
     defaults = settings["defaults"]
-    flag = conf.get("pyapps", "").strip().upper()
-    if flag in ("ON", "OFF"):
-        enabled = flag == "ON"
+    flag = conf.get("pyapps", "").strip().lower()
+    if acct.is_admin:
+        enabled = True
+    elif flag in ("on", "yes", "1", "true"):
+        enabled = True
+    elif flag in ("off", "no", "0", "false"):
+        enabled = False
     else:
         enabled = bool(defaults["enabled"])
     return {

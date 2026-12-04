@@ -75,7 +75,7 @@ Then enable the plugin in the Plugin Manager if it is not listed as active.
    | `pyapps_memory_max` | systemd `MemoryMax` per app (`512M`, `2G`, a plain number means MB) | `1G` |
    | `pyapps_cpu_quota` | systemd `CPUQuota` per app, in percent of one core | `150` |
 
-   Empty values fall back to the global defaults. As with any custom package item, re-save existing packages (and Reseller packages) so the new items are stored. Users on `package=custom` need a **Modify User** save. Limit changes apply to running apps right away. A `user_modify_post` hook rewrites their units.
+   Admin accounts can always use pyapps. Empty values fall back to the global defaults. As with any custom package item, re-save existing packages (and Reseller packages) so the new items are stored. Users on `package=custom` need a **Modify User** save. Limit changes apply to running apps right away. A `user_modify_post` hook rewrites their units.
 5. **After changing the CustomBuild web server**, click **Rewrite all units and proxy configs** under *Maintenance*. Proxy snippets for all four server types are always written, so this step is a safety net and not normally required.
 
 ## Using it as a customer
@@ -267,7 +267,7 @@ Customer files in `~/pyapps` are never deleted. `/opt/pyapps` is removed unless 
 | Symptom | Check |
 |---|---|
 | Admin page says the helper has not published its status | `systemctl status pyappsd` and `journalctl -u pyappsd -n 100` |
-| Customer sees "not available for this account yet" | The package must have `pyapps=ON` (or the default enabled). The state is refreshed within 60 seconds, or run `pyappsd sync`. |
+| Customer sees "Python apps are not included in your hosting package" | Run `grep pyapps /usr/local/directadmin/data/users/<user>/user.conf`. If there is no `pyapps=` line, re-save the user's package (or **Modify User** for custom packages) with *Python Apps* ticked. For users under a Reseller, the Reseller's own account must be granted *Python Apps* first. Or turn on *enabled by default* in the admin settings. Then run `pyappsd sync`, or wait up to 60 seconds. Admin accounts are always enabled. |
 | Requests stay *queued* | The helper is not running or is busy with a long install. Check the heartbeat on the admin page. |
 | App shows *failed* | Open the app page and refresh the log. Usual causes: a wrong entrypoint, missing requirements, an import error. Then run `systemctl status pyapp-<user>-<app>`. |
 | App runs but the domain shows the normal site | Look in `task.queue` and the DirectAdmin error log (`/var/log/directadmin/errortaskq.log`) for the rewrite. Check that the generated vhost contains `include /etc/pyapps/proxy/...`: `grep -r pyapps /etc/nginx/ /etc/httpd/conf/extra/ /usr/local/directadmin/data/users/<user>/`. Run `pyappsd resync`. |
